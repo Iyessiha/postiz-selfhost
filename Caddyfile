@@ -1,0 +1,5 @@
+# HTTPS automatique (Let's Encrypt) pour l'adresse donnée dans SITE_ADDRESS
+{$SITE_ADDRESS} {
+	encode gzip
+	reverse_proxy postiz:5000
+}
