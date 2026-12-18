@@ -1,0 +1,1 @@
+# postiz-selfhost
