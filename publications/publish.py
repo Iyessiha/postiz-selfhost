@@ -13,6 +13,7 @@ Commandes :
   python3 publications/publish.py check              vérifie l'accès et trouve la Page et l'Instagram
   python3 publications/publish.py list               liste les posts en attente
   python3 publications/publish.py validate           vérifie les fichiers des posts
+  python3 publications/publish.py schedule           confie à Facebook les posts Facebook à venir
   python3 publications/publish.py run [--dry-run]    publie les posts arrivés à échéance
   python3 publications/publish.py run --post FICHIER publie ce post tout de suite
 """
@@ -38,6 +39,8 @@ NETWORKS = ("facebook", "instagram")
 MAX_ATTEMPTS = 3
 IG_MAX_CAPTION = 2200
 IG_MAX_IMAGES = 10
+FB_SCHEDULE_MIN = dt.timedelta(minutes=12)   # Facebook exige au moins 10 min d'avance
+FB_SCHEDULE_MAX = dt.timedelta(days=29)      # et au plus 30 jours
 
 
 # ---------------------------------------------------------------- outils
@@ -154,29 +157,40 @@ class Publisher:
         self.ig = cfg.get("instagram_user_id")
         self._uploaded = {}
 
-    def upload_unpublished(self, rel):
+    def upload_unpublished(self, rel, temporary=False):
         """Envoie l'image sur la Page sans la publier ; renvoie (id, URL publique)."""
-        if rel not in self._uploaded:
+        key = (rel, temporary)
+        if key not in self._uploaded:
             data, mime, name = image_bytes(ROOT / rel)
-            res = self.g.post(f"{self.page}/photos", data={"published": "false"},
+            fields = {"published": "false"}
+            if temporary:  # obligatoire pour une photo jointe à un post programmé
+                fields["temporary"] = "true"
+            res = self.g.post(f"{self.page}/photos", data=fields,
                               files={"source": (name, data, mime)})
             photo_id = res["id"]
             info = self.g.get(photo_id, fields="images")
             url = max(info["images"], key=lambda i: i.get("width", 0))["source"]
-            self._uploaded[rel] = (photo_id, url)
-        return self._uploaded[rel]
+            self._uploaded[key] = (photo_id, url)
+        return self._uploaded[key]
 
-    def facebook(self, post):
+    def facebook(self, post, schedule_at=None):
         if not self.page:
             raise RuntimeError("facebook_page_id manquant dans config.json (lance 'check')")
         data = {"message": caption_for(post, "facebook")}
         if post.get("lien"):
             data["link"] = post["lien"]
         for i, rel in enumerate(post.get("images") or []):
-            photo_id, _ = self.upload_unpublished(rel)
+            photo_id, _ = self.upload_unpublished(rel, temporary=schedule_at is not None)
             data[f"attached_media[{i}]"] = json.dumps({"media_fbid": photo_id})
+        if schedule_at is not None:
+            data["published"] = "false"
+            data["scheduled_publish_time"] = str(int(schedule_at.timestamp()))
         res = self.g.post(f"{self.page}/feed", data=data)
         return {"id": res["id"], "url": f"https://www.facebook.com/{res['id']}"}
+
+    def facebook_is_published(self, post_id):
+        info = self.g.get(post_id, fields="is_published,permalink_url")
+        return bool(info.get("is_published")), info.get("permalink_url")
 
     def _wait_container(self, cid):
         for _ in range(30):
@@ -246,6 +260,41 @@ def cmd_validate(args):
     return 1 if bad else 0
 
 
+def cmd_schedule(args):
+    """Confie à Facebook les posts Facebook à venir : Facebook les publiera seul à l'heure prévue."""
+    cfg = load_config()
+    pub = Publisher(Graph(cfg), cfg)
+    done = 0
+    for path in pending_posts():
+        post, problems = load_post(path)
+        if problems or "facebook" not in post["reseaux"]:
+            continue
+        res = post.setdefault("resultats", {}).setdefault("facebook", {})
+        if res.get("statut") in ("programmé", "publié"):
+            continue
+        when = parse_when(post["publier_le"])
+        delay = when - now_utc()
+        if not FB_SCHEDULE_MIN <= delay <= FB_SCHEDULE_MAX:
+            print(f"{path.name} : trop proche ou trop lointain pour la programmation Facebook, "
+                  f"il partira avec 'run'")
+            continue
+        if args.dry_run:
+            print(f"[essai] programmerait {path.name} sur Facebook pour {when.isoformat()}")
+            continue
+        try:
+            out = pub.facebook(post, schedule_at=when)
+            res.update(statut="programmé", programme_le=now_utc().isoformat(timespec="seconds"), **out)
+            res.pop("erreur", None)
+            print(f"PROGRAMMÉ {path.name} -> Facebook publiera le {when.isoformat()}")
+            done += 1
+        except Exception as e:
+            res.update(statut="erreur", erreur=str(e)[:500])
+            print(f"ERREUR {path.name} -> programmation Facebook : {e}")
+        path.write_text(json.dumps(post, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"{done} post(s) programmé(s) chez Facebook.")
+    return 0
+
+
 def cmd_run(args):
     cfg = load_config()
     paths = [Path(args.post).resolve()] if args.post else pending_posts()
@@ -272,6 +321,18 @@ def cmd_run(args):
         for net in post["reseaux"]:
             res = results.setdefault(net, {})
             if res.get("statut") == "publié" or res.get("essais", 0) >= MAX_ATTEMPTS:
+                continue
+            if res.get("statut") == "programmé":  # Facebook s'en charge : on vérifie seulement
+                try:
+                    ok, link = pub.facebook_is_published(res["id"])
+                except Exception as e:
+                    print(f"ATTENTION {path.name} -> facebook : vérification impossible ({e})")
+                    continue
+                if ok:
+                    res.update(statut="publié", url=link or res.get("url"))
+                    print(f"OK {path.name} -> facebook (publié par Facebook) : {res['url']}")
+                else:
+                    print(f"EN COURS {path.name} -> facebook : pas encore publié par Facebook")
                 continue
             res["essais"] = res.get("essais", 0) + 1
             try:
@@ -304,8 +365,11 @@ def main():
     run = sub.add_parser("run")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--post", help="publier ce fichier tout de suite, quelle que soit sa date")
+    sch = sub.add_parser("schedule")
+    sch.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-    return {"check": cmd_check, "list": cmd_list, "validate": cmd_validate, "run": cmd_run}[args.cmd](args) or 0
+    return {"check": cmd_check, "list": cmd_list, "validate": cmd_validate, "run": cmd_run,
+            "schedule": cmd_schedule}[args.cmd](args) or 0
 
 
 if __name__ == "__main__":
