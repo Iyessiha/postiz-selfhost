@@ -4,11 +4,11 @@ Tu demandes à Claude, par exemple : « Programme un post pour mon SaaS lundi à
 Claude fait alors ceci :
 1. il rédige le post et te le montre ;
 2. après ton accord, il l'enregistre ici, dans `posts/` ;
-3. il crée une **tâche programmée** à l'heure prévue.
+3. il confie la partie **Facebook** à Facebook, qui la publiera **tout seul à l'heure prévue**.
 
-À cette heure-là, Claude se lance tout seul dans le cloud et publie le post sur ta Page Facebook et ton Instagram.
-Il range ensuite le résultat dans `published/`, avec les liens des posts.
-Tu n'as rien à garder allumé.
+La partie **Instagram** part la prochaine fois que tu ouvres Claude après l'heure prévue
+(dis « publie ce qui est en attente ») : l'API d'Instagram ne permet pas de programmer.
+Les résultats et les liens des posts sont rangés dans `published/`.
 
 ## Mise en place (une seule fois)
 

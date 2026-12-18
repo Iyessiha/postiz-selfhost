@@ -5,7 +5,12 @@ Ce dépôt sert à publier **sur les propres comptes de l'utilisateur** :
 - son compte Instagram professionnel relié à cette Page.
 
 La publication passe par l'API Graph de Meta, avec `publications/publish.py`.
-Aucun serveur n'est nécessaire : ce sont des tâches programmées de Claude qui publient à l'heure prévue.
+Aucun serveur n'est nécessaire :
+- **Facebook** : le post est confié à Facebook avec sa date (`schedule`), et Facebook le publie seul à l'heure prévue.
+- **Instagram** : son API ne permet pas de programmer. Les posts Instagram sont publiés par `run`
+  dès que l'utilisateur ouvre Claude après l'heure prévue.
+  Les tâches programmées ne sont pas utilisées : l'abonnement de l'utilisateur n'a pas de crédits pour elles.
+
 Le dossier racine contient aussi un kit Postiz auto-hébergé (`install.sh`, `GUIDE.md`), mis de côté pour plus tard.
 
 Réponds à l'utilisateur en français.
@@ -20,6 +25,11 @@ Réponds à l'utilisateur en français.
   S'il manque (erreur 401, ou code 190), propose `request_credential`
   (hôte `graph.facebook.com`, type bearer).
 
+## Au début de chaque utilisation (après le clone)
+Lance `python3 publications/publish.py run --dry-run`. Si des posts sont arrivés à échéance (le plus souvent
+des posts Instagram), dis-le à l'utilisateur et publie-les avec `python3 publications/publish.py run`. Ils ont déjà
+été validés par l'utilisateur au moment de leur programmation. Ensuite, commit et push.
+
 ## Quand l'utilisateur veut publier ou programmer un post
 1. Rédige le texte (et `texte_instagram` si utile), puis **montre-le à l'utilisateur. Attends son accord avant de programmer.**
 2. Pour la date : prends le fuseau de `config.json`. S'il vaut `A_DEFINIR`, demande-le et enregistre-le.
@@ -28,32 +38,17 @@ Réponds à l'utilisateur en français.
    Le script convertit les PNG en JPEG. Pour Instagram, garde un format d'image entre 4:5 et 1.91:1.
 4. Crée le fichier `publications/posts/AAAA-MM-JJ-HHMM-sujet.json`, puis lance
    `python3 publications/publish.py validate`.
-5. Commit, puis `git push`.
-6. **Programme la publication** avec `create_trigger` :
-   - `run_once_at` = la date du post ;
-   - `create_new_session_on_fire: true` ;
-   - `initiation: human_request` ;
-   - nom : `Publier : <titre>` ;
-   - prompt : le « Prompt de publication » ci-dessous, mot pour mot.
-
-   Si une tâche existe déjà à la même heure (`list_triggers`), n'en crée pas une deuxième : elle publiera tous les posts dus.
-7. Pour publier **tout de suite** : `python3 publications/publish.py run --post publications/posts/<fichier>`,
+5. Lance `python3 publications/publish.py schedule` : la partie Facebook est confiée à Facebook. Il faut
+   entre 10 minutes et 30 jours d'avance. Sinon, elle partira avec `run`.
+6. Commit, puis `git push`.
+7. Dis à l'utilisateur que Facebook publiera seul à l'heure prévue, et que la partie Instagram partira
+   la prochaine fois qu'il ouvrira Claude après cette heure (« publie ce qui est en attente »).
+8. Pour publier **tout de suite** : `python3 publications/publish.py run --post publications/posts/<fichier>`,
    puis commit et push du résultat.
-
-## Prompt de publication (pour les tâches programmées)
-```
-Publie les posts programmés de l'utilisateur sur sa Page Facebook et son Instagram.
-1. Ajoute le dépôt GitHub Iyessiha/postiz-selfhost à la session (add_repo), clone-le, puis va dans le dossier.
-2. Lance : python3 publications/publish.py run
-3. Commit et push les changements de publications/ (message : "publication : résultats du <date>").
-   Si le push est refusé, fais git pull --rebase puis push à nouveau.
-4. Résume en français ce qui a été publié (avec les liens) et les erreurs éventuelles.
-Ne publie rien d'autre que ce que le script publie. Ne modifie pas le texte des posts.
-```
 
 ## Autres commandes utiles
 - `python3 publications/publish.py check` : vérifie le jeton, trouve la Page et l'Instagram, puis remplit `config.json`.
 - `python3 publications/publish.py list` : liste les posts en attente.
 - `python3 publications/publish.py run --dry-run` : montre ce qui serait publié, sans rien publier.
-- Annuler un post programmé : supprime son fichier, puis commit et push. Si plus aucun post n'est prévu à cette heure-là,
-  supprime aussi la tâche programmée correspondante (`delete_trigger`).
+- Annuler un post : si `resultats.facebook.statut` vaut `programmé`, supprime d'abord le post chez Facebook
+  avec un `DELETE` sur `https://graph.facebook.com/v24.0/<id>`. Supprime ensuite son fichier, puis commit et push.
