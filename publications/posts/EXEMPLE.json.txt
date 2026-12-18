@@ -1,0 +1,9 @@
+{
+  "titre": "Lancement de mon SaaS",
+  "publier_le": "2026-12-20T09:00:00+01:00",
+  "reseaux": ["facebook", "instagram"],
+  "texte": "Texte publié sur Facebook (et sur Instagram si texte_instagram est absent).",
+  "texte_instagram": "Version Instagram, avec #hashtags (facultatif).",
+  "lien": "https://exemple.com (facultatif, Facebook seulement)",
+  "images": ["media/lancement.jpg"]
+}
